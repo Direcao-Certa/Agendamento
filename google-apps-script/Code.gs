@@ -49,6 +49,13 @@ const CONFIG = {
   // Se true, envia automaticamente um e-mail de confirmação para o cliente (grátis pelo Gmail)
   ENVIAR_EMAIL_CONFIRMACAO: true,
 
+  // Se true, o link na planilha abre direto o WhatsApp Web no computador da empresa.
+  // Se false, usa o link curto wa.me (melhor para celular).
+  USAR_WHATSAPP_WEB_NA_PLANILHA: true,
+
+  // Se true, impede que o mesmo CPF agende duas vezes na mesma data.
+  BLOQUEAR_CPF_DUPLICADO_NO_MESMO_DIA: false,
+
   // Limites diários padrão (usados se as colunas F e G da aba ConfigDia estiverem vazias)
   LIMITES_PADRAO: {
     // Regra inicial:
@@ -82,10 +89,28 @@ const CABECALHO_CONFIG_DIA = [
   'Mensagem principal',
   'Mensagem extra',
   'WhatsApp da empresa (55DDDNUMERO)',
-  'Ativo (Sim ou Não)',
+  'Ativo (Sim/Não/Parcial)',
   'Limite Primeira + Profissional',
   'Limite Total (Todas)'
 ];
+
+const CABECALHO_ATUALIZACAO_AUTO = 'Atualização Automática (Sim ou Não)';
+
+const CABECALHO_PROXIMOS_DIAS = [
+  'Próxima Data (DD/MM/AAAA)',
+  'Status (Ativo/Parcial/Inativo)',
+  'Próx. Mensagem principal',
+  'Próx. Mensagem extra',
+  'Próx. Limite Prim.+Prof.',
+  'Próx. Limite Total',
+  'Classes liberadas (Todas ou lista)'
+];
+
+// Cabeçalho completo A:P da aba ConfigDia (H fica em branco como separador visual)
+const CABECALHO_CONFIG_DIA_COMPLETO = CABECALHO_CONFIG_DIA.concat(
+  ['', CABECALHO_ATUALIZACAO_AUTO],
+  CABECALHO_PROXIMOS_DIAS
+);
 
 const NOMES_DIAS_SEMANA = [
   'Domingo',
@@ -109,20 +134,8 @@ function doGet(e) {
     const action = params.action || '';
 
     if (action === 'dia') {
-      const configDia = lerConfigDia();
-      if (!configDia.ativo || !configDia.dataFormatada) {
-        return responderJSON(configDia);
-      }
-
       const categoriaParam = normalizarCategoria(params.categoria || '', '');
-      const contagem = contarAgendamentosDoDia(configDia.dataFormatada);
-      const avaliacao = avaliarRegrasDeVagas(contagem, configDia.limites, categoriaParam);
-
-      configDia.podeAgendar = avaliacao.podeAgendar;
-      configDia.classesPermitidas = avaliacao.classesPermitidas;
-      configDia.vagasRestantes = avaliacao.vagasRestantes;
-      configDia.motivoIndisponivel = avaliacao.motivoIndisponivel;
-      return responderJSON(configDia);
+      return responderJSON(resolverDiaParaCategoria(categoriaParam));
     }
 
     if (action !== 'horarios') {
@@ -218,13 +231,63 @@ function doPost(e) {
     const modoDiaUnico = Boolean(payload.modoDiaUnico) || !horarioStr;
 
     if (modoDiaUnico) {
-      const configDia = lerConfigDia();
-      const dataFinalISO = validarDataStr(dataStr) ? dataStr : configDia.dataISO || '';
-      if (!dataFinalISO) {
-        return responderJSON({ ok: false, mensagem: 'Não há data disponível configurada no momento.' });
+      lock.waitLock(10000);
+      lockAdquirido = true;
+
+      const configCompleta = lerConfigDiaCompleta();
+      let candidato = null;
+
+      if (validarDataStr(dataStr)) {
+        candidato = encontrarDiaConfigurado(configCompleta, dataStr);
+        if (!candidato) {
+          return responderJSON({
+            ok: false,
+            codigo: 'SEM_VAGAS',
+            mensagem: 'Esta data não está mais disponível para agendamento. Volte e confira a próxima data.'
+          });
+        }
+      } else {
+        const resolvido = resolverDiaParaCategoria(categoria, configCompleta);
+        if (!resolvido.ativo || !resolvido.dataISO) {
+          return responderJSON({
+            ok: false,
+            codigo: 'SEM_VAGAS',
+            mensagem: resolvido.motivoIndisponivel || 'Não há data disponível configurada no momento.'
+          });
+        }
+        candidato = encontrarDiaConfigurado(configCompleta, resolvido.dataISO);
       }
 
-      const dataBR = formatarDataBR(dataFinalISO);
+      const dataFinalISO = candidato.dataISO;
+      const dataBR = candidato.dataFormatada;
+
+      if (!classePermitidaNoDia(candidato.classesLiberadas, categoria)) {
+        return responderJSON({
+          ok: false,
+          codigo: 'SEM_VAGAS',
+          mensagem: 'Esta modalidade não está liberada para o dia ' + dataBR + '. Chame no WhatsApp para saber a próxima data.'
+        });
+      }
+
+      // Recheca as regras de vagas DENTRO do lock para evitar ultrapassar o limite
+      const contagemAtual = contarAgendamentosDoDia(dataBR);
+      const avaliacaoVagas = avaliarRegrasDeVagas(contagemAtual, candidato.limites, categoria);
+      if (!avaliacaoVagas.podeAgendar) {
+        return responderJSON({
+          ok: false,
+          codigo: 'SEM_VAGAS',
+          mensagem: avaliacaoVagas.motivoIndisponivel || 'Não há mais vagas disponíveis para esta data.'
+        });
+      }
+
+      if (CONFIG.BLOQUEAR_CPF_DUPLICADO_NO_MESMO_DIA && cpf && existeCpfNoDia(cpf, dataBR)) {
+        return responderJSON({
+          ok: false,
+          codigo: 'CPF_DUPLICADO',
+          mensagem: 'Já existe um agendamento registrado para este CPF nesta data.'
+        });
+      }
+
       const dataDiaObj = criarDataHoraNoFuso(dataFinalISO, '12:00');
       const tituloDiaUnico =
         'Agendamento' + (categoriaRotulo ? ' [' + categoriaRotulo + ']' : '') + ' - ' + nome;
@@ -244,20 +307,6 @@ function doPost(e) {
         })
         .join('\n');
 
-      lock.waitLock(10000);
-      lockAdquirido = true;
-
-      // Recheca as regras de vagas DENTRO do lock para evitar ultrapassar o limite
-      const contagemAtual = contarAgendamentosDoDia(dataBR);
-      const avaliacaoVagas = avaliarRegrasDeVagas(contagemAtual, configDia.limites, categoria);
-      if (!avaliacaoVagas.podeAgendar) {
-        return responderJSON({
-          ok: false,
-          codigo: 'SEM_VAGAS',
-          mensagem: avaliacaoVagas.motivoIndisponivel || 'Não há mais vagas disponíveis para esta data.'
-        });
-      }
-
       const calendarioDia = obterCalendario();
       const eventoDia = calendarioDia.createAllDayEvent(tituloDiaUnico, dataDiaObj, {
         description: descricaoDiaUnico
@@ -265,7 +314,7 @@ function doPost(e) {
 
       const abaDia = obterOuCriarAba();
       const agoraFmt = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'dd/MM/yyyy HH:mm:ss');
-      const infoHorario = configDia.mensagemPrincipal || 'Dia único';
+      const infoHorario = candidato.mensagemPrincipal || 'Dia único';
       const linkConfirmacaoWA = gerarLinkWhatsAppCliente(
         whatsappDigitos,
         nome,
@@ -404,6 +453,7 @@ function doPost(e) {
  */
 function testarPermissoes() {
   const aba = obterOuCriarAba();
+  aplicarFormatacaoCondicionalDataAgendada(aba);
   const abaConfig = obterOuCriarAbaConfigDia();
   const calendario = obterCalendario();
   Logger.log('Planilha OK: ' + aba.getName());
@@ -426,7 +476,12 @@ function gerarLinkWhatsAppCliente(digitos, nome, dataBR, infoHorario) {
   }
   partes.push('Qualquer dúvida, estamos à disposição por aqui!');
   const mensagem = partes.join(' ');
-  return 'https://wa.me/' + numeroCompleto + '?text=' + encodeURIComponent(mensagem);
+  const msgCodificada = encodeURIComponent(mensagem);
+
+  if (CONFIG.USAR_WHATSAPP_WEB_NA_PLANILHA) {
+    return 'https://web.whatsapp.com/send?phone=' + numeroCompleto + '&text=' + msgCodificada;
+  }
+  return 'https://wa.me/' + numeroCompleto + '?text=' + msgCodificada;
 }
 
 function enviarEmailConfirmacaoSeAtivo(email, nome, dataBR, infoHorario) {
@@ -459,26 +514,89 @@ function enviarEmailConfirmacaoSeAtivo(email, nome, dataBR, infoHorario) {
 function obterOuCriarAbaConfigDia() {
   const planilha = SpreadsheetApp.getActiveSpreadsheet();
   let aba = planilha.getSheetByName(CONFIG.SHEET_CONFIG_DIA);
+  const criadaAgora = !aba;
   if (!aba) {
     aba = planilha.insertSheet(CONFIG.SHEET_CONFIG_DIA);
-    aba.appendRow(CABECALHO_CONFIG_DIA);
-    aba.getRange(1, 1, 1, CABECALHO_CONFIG_DIA.length).setFontWeight('bold');
-    aba.setFrozenRows(1);
+  }
+  garantirEstruturaConfigDia(aba, criadaAgora);
+  return aba;
+}
 
-    const amanha = new Date();
-    amanha.setDate(amanha.getDate() + 1);
-    const dataExemplo = Utilities.formatDate(amanha, CONFIG.TIMEZONE, 'dd/MM/yyyy');
-    aba.appendRow([
-      dataExemplo,
+/**
+ * Garante que a aba ConfigDia tenha:
+ *   - A:G -> Dia Principal (compatível com versões antigas)
+ *   - H   -> separador em branco
+ *   - I   -> Atualização Automática (Sim ou Não)
+ *   - J:P -> Fila de Próximos Dias (com status Ativo / Parcial / Inativo e classes)
+ * NUNCA apaga os valores já preenchidos em A2:G2.
+ */
+function garantirEstruturaConfigDia(aba, criadaAgora) {
+  const precisaCabecalhoPrincipal = criadaAgora || aba.getLastRow() === 0;
+  const precisaCabecalhoAuto =
+    precisaCabecalhoPrincipal || String(aba.getRange(1, 9).getValue() || '').trim() === '';
+  const precisaCabecalhoProximos =
+    precisaCabecalhoPrincipal || String(aba.getRange(1, 10).getValue() || '').trim() === '';
+
+  if (precisaCabecalhoPrincipal) {
+    aba.getRange(1, 1, 1, 7).setValues([CABECALHO_CONFIG_DIA]);
+  } else {
+    // Completa F1 e G1 caso seja planilha muito antiga
+    if (String(aba.getRange(1, 6).getValue() || '').trim() === '') {
+      aba.getRange(1, 6).setValue(CABECALHO_CONFIG_DIA[5]);
+    }
+    if (String(aba.getRange(1, 7).getValue() || '').trim() === '') {
+      aba.getRange(1, 7).setValue(CABECALHO_CONFIG_DIA[6]);
+    }
+    // Atualiza rótulo de E1 para indicar suporte a Parcial
+    aba.getRange(1, 5).setValue(CABECALHO_CONFIG_DIA[4]);
+  }
+
+  if (precisaCabecalhoAuto) {
+    aba.getRange(1, 9).setValue(CABECALHO_ATUALIZACAO_AUTO);
+  }
+  if (precisaCabecalhoProximos) {
+    aba.getRange(1, 10, 1, CABECALHO_PROXIMOS_DIAS.length).setValues([CABECALHO_PROXIMOS_DIAS]);
+  }
+
+  aba.getRange(1, 1, 1, 7).setFontWeight('bold').setBackground('#dbeafe');
+  aba.getRange(1, 9).setFontWeight('bold').setBackground('#fef3c7');
+  aba.getRange(1, 10, 1, 7).setFontWeight('bold').setBackground('#d1fae5');
+  aba.setFrozenRows(1);
+
+  const amanha = new Date();
+  amanha.setDate(amanha.getDate() + 1);
+  const depoisDeAmanha = new Date();
+  depoisDeAmanha.setDate(depoisDeAmanha.getDate() + 2);
+
+  if (precisaCabecalhoPrincipal) {
+    const dataExemplo1 = Utilities.formatDate(amanha, CONFIG.TIMEZONE, 'dd/MM/yyyy');
+    aba.getRange(2, 1, 1, 7).setValues([[
+      dataExemplo1,
       'Atendimento das 09h às 12h',
       'Vagas limitadas — chegue 10 min antes',
       '',
       'Sim',
       CONFIG.LIMITES_PADRAO.limitePrimeiraEProfissional,
       CONFIG.LIMITES_PADRAO.limiteTotal
-    ]);
+    ]]);
   }
-  return aba;
+
+  if (precisaCabecalhoAuto && String(aba.getRange(2, 9).getValue() || '').trim() === '') {
+    aba.getRange(2, 9).setValue('Sim');
+  }
+
+  if (precisaCabecalhoProximos && String(aba.getRange(2, 10).getValue() || '').trim() === '') {
+    const dataExemplo2 = Utilities.formatDate(depoisDeAmanha, CONFIG.TIMEZONE, 'dd/MM/yyyy');
+    aba.getRange(2, 10, 1, 7).setValues([[
+      dataExemplo2,
+      'Parcial',
+      'Atendimento das 09h às 12h',
+      'Próxima data disponível',
+      CONFIG.LIMITES_PADRAO.limitePrimeiraEProfissional,
+      CONFIG.LIMITES_PADRAO.limiteTotal,
+      'Todas'
+    ]]);
+  }
 }
 
 function lerNumeroPositivoOuPadrao(valor, padrao) {
@@ -488,28 +606,7 @@ function lerNumeroPositivoOuPadrao(valor, padrao) {
   return Math.floor(num);
 }
 
-function lerConfigDia() {
-  const aba = obterOuCriarAbaConfigDia();
-  if (aba.getLastRow() < 2) {
-    return { ok: true, ativo: false };
-  }
-
-  const linha = aba.getRange(2, 1, 1, 7).getValues()[0];
-  const rawData = linha[0];
-  const mensagemPrincipal = limparTexto(linha[1], 160);
-  const mensagemExtra = limparTexto(linha[2], 160);
-  const whatsappNumero = String(linha[3] || '').replace(/\D/g, '');
-  const ativoTexto = String(linha[4] || '').trim().toLowerCase();
-  const ativo = ativoTexto === 'sim' || ativoTexto === 's' || ativoTexto === 'true' || ativoTexto === '1';
-
-  const limites = {
-    limitePrimeiraEProfissional: lerNumeroPositivoOuPadrao(
-      linha[5],
-      CONFIG.LIMITES_PADRAO.limitePrimeiraEProfissional
-    ),
-    limiteTotal: lerNumeroPositivoOuPadrao(linha[6], CONFIG.LIMITES_PADRAO.limiteTotal)
-  };
-
+function interpretarDataPlanilha(rawData) {
   let dataISO = '';
   let dataFormatada = '';
 
@@ -528,27 +625,307 @@ function lerConfigDia() {
     }
   }
 
-  if (!ativo || !dataISO) {
+  return { dataISO: dataISO, dataFormatada: dataFormatada };
+}
+
+function interpretarStatusDia(valor) {
+  const texto = String(valor || '').trim().toLowerCase();
+  if (
+    texto === 'parcial' ||
+    texto === 'parcialmente' ||
+    texto === 'parcialmente ativo' ||
+    texto === 'p'
+  ) {
+    return 'parcial';
+  }
+  if (
+    texto === 'sim' ||
+    texto === 's' ||
+    texto === 'ativo' ||
+    texto === 'ativa' ||
+    texto === 'true' ||
+    texto === '1'
+  ) {
+    return 'ativo';
+  }
+  return 'inativo';
+}
+
+function interpretarSimNao(valor) {
+  const texto = String(valor || '').trim().toLowerCase();
+  return texto === 'sim' || texto === 's' || texto === 'true' || texto === '1' || texto === 'ativo';
+}
+
+function classePermitidaNoDia(classesStr, categoria) {
+  const bruto = String(classesStr || '').trim().toLowerCase();
+  if (!bruto || bruto === 'todas' || bruto === 'todos' || bruto === '*') {
+    return true;
+  }
+
+  const partes = bruto.split(/[,;/]+/);
+  const permitidas = {};
+  let encontrouAlguma = false;
+
+  for (let i = 0; i < partes.length; i++) {
+    const normalizada = normalizarCategoria(partes[i], partes[i]);
+    if (normalizada) {
+      permitidas[normalizada] = true;
+      encontrouAlguma = true;
+    }
+  }
+
+  if (!encontrouAlguma) {
+    return true;
+  }
+
+  const cat = normalizarCategoria(categoria, '');
+  if (!cat) {
+    return true;
+  }
+
+  return Boolean(permitidas[cat]);
+}
+
+function lerConfigDiaCompleta() {
+  const aba = obterOuCriarAbaConfigDia();
+  const ultimaLinha = Math.max(2, aba.getLastRow());
+  const valores = aba.getRange(2, 1, ultimaLinha - 1, 16).getValues();
+
+  const rowPrincipal = valores[0];
+  const dataPrincipal = interpretarDataPlanilha(rowPrincipal[0]);
+  const msgPrincipal = limparTexto(rowPrincipal[1], 160);
+  const msgExtra = limparTexto(rowPrincipal[2], 160);
+  const whatsappNumero = String(rowPrincipal[3] || '').replace(/\D/g, '');
+  const statusPrincipal = interpretarStatusDia(rowPrincipal[4]);
+  const limitesPrincipais = {
+    limitePrimeiraEProfissional: lerNumeroPositivoOuPadrao(
+      rowPrincipal[5],
+      CONFIG.LIMITES_PADRAO.limitePrimeiraEProfissional
+    ),
+    limiteTotal: lerNumeroPositivoOuPadrao(rowPrincipal[6], CONFIG.LIMITES_PADRAO.limiteTotal)
+  };
+
+  const diaPrincipal = {
+    origem: 'principal',
+    ativo: statusPrincipal !== 'inativo' && Boolean(dataPrincipal.dataISO),
+    status: statusPrincipal,
+    dataISO: dataPrincipal.dataISO,
+    dataFormatada: dataPrincipal.dataFormatada,
+    diaSemana: dataPrincipal.dataISO ? NOMES_DIAS_SEMANA[obterDiaSemana(dataPrincipal.dataISO)] || '' : '',
+    mensagemPrincipal: msgPrincipal,
+    mensagemExtra: msgExtra,
+    whatsappNumero: whatsappNumero,
+    limites: limitesPrincipais,
+    classesLiberadas: 'Todas'
+  };
+
+  const atualizacaoAutomatica = interpretarSimNao(rowPrincipal[8]);
+  const proximosDias = [];
+
+  for (let i = 0; i < valores.length; i++) {
+    const r = valores[i];
+    const dataProx = interpretarDataPlanilha(r[9]);
+    const statusProx = interpretarStatusDia(r[10]);
+
+    if (!dataProx.dataISO || statusProx === 'inativo') {
+      continue;
+    }
+
+    const msgProxPrincipal = limparTexto(r[11], 160) || msgPrincipal;
+    const msgProxExtra = limparTexto(r[12], 160) || msgExtra;
+    const limitesProx = {
+      limitePrimeiraEProfissional: lerNumeroPositivoOuPadrao(
+        r[13],
+        limitesPrincipais.limitePrimeiraEProfissional
+      ),
+      limiteTotal: lerNumeroPositivoOuPadrao(r[14], limitesPrincipais.limiteTotal)
+    };
+    const classesProx = limparTexto(r[15], 120) || 'Todas';
+
+    proximosDias.push({
+      origem: 'proximo',
+      ativo: true,
+      status: statusProx,
+      dataISO: dataProx.dataISO,
+      dataFormatada: dataProx.dataFormatada,
+      diaSemana: NOMES_DIAS_SEMANA[obterDiaSemana(dataProx.dataISO)] || '',
+      mensagemPrincipal: msgProxPrincipal,
+      mensagemExtra: msgProxExtra,
+      whatsappNumero: whatsappNumero,
+      limites: limitesProx,
+      classesLiberadas: classesProx
+    });
+  }
+
+  proximosDias.sort(function (a, b) {
+    return a.dataISO.localeCompare(b.dataISO);
+  });
+
+  return {
+    diaPrincipal: diaPrincipal,
+    atualizacaoAutomatica: atualizacaoAutomatica,
+    proximosDias: proximosDias
+  };
+}
+
+function listarCandidatosAtivos(configCompleta, hojeISO) {
+  const candidatos = [];
+  const vistos = {};
+
+  if (
+    configCompleta.diaPrincipal.ativo &&
+    configCompleta.diaPrincipal.dataISO &&
+    configCompleta.diaPrincipal.dataISO >= hojeISO
+  ) {
+    candidatos.push(configCompleta.diaPrincipal);
+    vistos[configCompleta.diaPrincipal.dataISO] = true;
+  }
+
+  if (configCompleta.atualizacaoAutomatica) {
+    for (let i = 0; i < configCompleta.proximosDias.length; i++) {
+      const p = configCompleta.proximosDias[i];
+      if (p.dataISO >= hojeISO && !vistos[p.dataISO]) {
+        candidatos.push(p);
+        vistos[p.dataISO] = true;
+      }
+    }
+  }
+
+  return candidatos;
+}
+
+function encontrarDiaConfigurado(configCompleta, dataISO) {
+  const hojeISO = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd');
+  const candidatos = listarCandidatosAtivos(configCompleta, hojeISO);
+  for (let i = 0; i < candidatos.length; i++) {
+    if (candidatos[i].dataISO === dataISO) {
+      return candidatos[i];
+    }
+  }
+  return null;
+}
+
+function resolverDiaParaCategoria(categoria, configExistente) {
+  const configCompleta = configExistente || lerConfigDiaCompleta();
+  const hojeISO = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyy-MM-dd');
+  const cat = normalizarCategoria(categoria, '');
+  const candidatos = listarCandidatosAtivos(configCompleta, hojeISO);
+
+  if (candidatos.length === 0) {
     return {
       ok: true,
       ativo: false,
-      whatsappNumero: whatsappNumero,
-      limites: limites
+      podeAgendar: false,
+      whatsappNumero: configCompleta.diaPrincipal.whatsappNumero,
+      motivoIndisponivel:
+        'Sem data aberta no momento. Toque no botão abaixo para chamar no WhatsApp e saber quando abrirá o próximo dia.'
     };
   }
 
-  const idxSemana = obterDiaSemana(dataISO);
+  let primeiraRecusa = null;
+
+  for (let i = 0; i < candidatos.length; i++) {
+    const cand = candidatos[i];
+    const permiteClasse = classePermitidaNoDia(cand.classesLiberadas, cat);
+    const contagem = contarAgendamentosDoDia(cand.dataFormatada);
+    const avaliacao = avaliarRegrasDeVagas(contagem, cand.limites, cat);
+
+    if (permiteClasse && avaliacao.podeAgendar) {
+      return {
+        ok: true,
+        ativo: true,
+        podeAgendar: true,
+        origemConfig: cand.origem,
+        dataISO: cand.dataISO,
+        dataFormatada: cand.dataFormatada,
+        diaSemana: cand.diaSemana,
+        mensagemPrincipal: cand.mensagemPrincipal,
+        mensagemExtra: cand.mensagemExtra,
+        whatsappNumero: cand.whatsappNumero,
+        limites: cand.limites,
+        classesPermitidas: avaliacao.classesPermitidas,
+        vagasRestantes: avaliacao.vagasRestantes,
+        motivoIndisponivel: ''
+      };
+    }
+
+    if (!primeiraRecusa) {
+      primeiraRecusa = {
+        ok: true,
+        ativo: true,
+        podeAgendar: false,
+        origemConfig: cand.origem,
+        dataISO: cand.dataISO,
+        dataFormatada: cand.dataFormatada,
+        diaSemana: cand.diaSemana,
+        mensagemPrincipal: cand.mensagemPrincipal,
+        mensagemExtra: cand.mensagemExtra,
+        whatsappNumero: cand.whatsappNumero,
+        limites: cand.limites,
+        classesPermitidas: avaliacao.classesPermitidas,
+        vagasRestantes: avaliacao.vagasRestantes,
+        motivoIndisponivel:
+          avaliacao.motivoIndisponivel ||
+          'As vagas para esta modalidade já esgotaram. Chame no WhatsApp abaixo para saber a próxima data.'
+      };
+    }
+  }
+
+  return primeiraRecusa;
+}
+
+function lerConfigDia() {
+  const dp = lerConfigDiaCompleta().diaPrincipal;
+  if (!dp.ativo || !dp.dataISO) {
+    return {
+      ok: true,
+      ativo: false,
+      whatsappNumero: dp.whatsappNumero,
+      limites: dp.limites
+    };
+  }
   return {
     ok: true,
     ativo: true,
-    dataISO: dataISO,
-    dataFormatada: dataFormatada,
-    diaSemana: NOMES_DIAS_SEMANA[idxSemana] || '',
-    mensagemPrincipal: mensagemPrincipal,
-    mensagemExtra: mensagemExtra,
-    whatsappNumero: whatsappNumero,
-    limites: limites
+    dataISO: dp.dataISO,
+    dataFormatada: dp.dataFormatada,
+    diaSemana: dp.diaSemana,
+    mensagemPrincipal: dp.mensagemPrincipal,
+    mensagemExtra: dp.mensagemExtra,
+    whatsappNumero: dp.whatsappNumero,
+    limites: dp.limites
   };
+}
+
+function existeCpfNoDia(cpf, dataBR) {
+  const cpfDigitos = String(cpf || '').replace(/\D/g, '');
+  if (!cpfDigitos) return false;
+
+  const aba = obterOuCriarAba();
+  const ultimaLinha = aba.getLastRow();
+  if (ultimaLinha < 2) return false;
+
+  const dados = aba.getRange(1, 1, ultimaLinha, aba.getLastColumn()).getValues();
+  const cabecalho = dados[0].map(function (h) {
+    return String(h || '').trim().toLowerCase();
+  });
+  const idxData = cabecalho.indexOf('data agendada');
+  const idxCpf = cabecalho.indexOf('cpf');
+  if (idxData === -1 || idxCpf === -1) return false;
+
+  for (let i = 1; i < dados.length; i++) {
+    const valData = dados[i][idxData];
+    const linhaDataBR =
+      valData instanceof Date && !isNaN(valData.getTime())
+        ? Utilities.formatDate(valData, CONFIG.TIMEZONE, 'dd/MM/yyyy')
+        : String(valData || '').trim();
+    if (linhaDataBR !== dataBR) continue;
+
+    const linhaCpfDigitos = String(dados[i][idxCpf] || '').replace(/\D/g, '');
+    if (linhaCpfDigitos === cpfDigitos) return true;
+  }
+
+  return false;
 }
 
 function normalizarCategoria(categoria, respostaInicial) {
@@ -737,12 +1114,94 @@ function obterOuCriarAba() {
     aba.appendRow(CABECALHO_PLANILHA);
     aba.getRange(1, 1, 1, CABECALHO_PLANILHA.length).setFontWeight('bold');
     aba.setFrozenRows(1);
+    aplicarFormatacaoCondicionalDataAgendada(aba);
   } else if (aba.getLastRow() === 0) {
     aba.appendRow(CABECALHO_PLANILHA);
     aba.getRange(1, 1, 1, CABECALHO_PLANILHA.length).setFontWeight('bold');
     aba.setFrozenRows(1);
+    aplicarFormatacaoCondicionalDataAgendada(aba);
   }
   return aba;
+}
+
+function colunaParaLetra(indice1Based) {
+  let num = indice1Based;
+  let letra = '';
+  while (num > 0) {
+    const resto = (num - 1) % 26;
+    letra = String.fromCharCode(65 + resto) + letra;
+    num = Math.floor((num - 1) / 26);
+  }
+  return letra;
+}
+
+/**
+ * Aplica 3 cores automáticas na coluna "Data Agendada" da aba Agendamentos:
+ *   - Verde   (#d1fae5): dia já passou ou é HOJE
+ *   - Amarelo (#fef3c7): dia agendado é AMANHÃ
+ *   - Cinza   (#e5e7eb): dia futuro (depois de amanhã)
+ * Preserva quaisquer regras de formatação condicional de outras colunas.
+ */
+function aplicarFormatacaoCondicionalDataAgendada(aba) {
+  const ultimaColuna = Math.max(1, aba.getLastColumn());
+  const cabecalho = aba.getRange(1, 1, 1, ultimaColuna).getValues()[0].map(function (h) {
+    return String(h || '').trim().toLowerCase();
+  });
+
+  const idxData0 = cabecalho.indexOf('data agendada');
+  if (idxData0 === -1) return;
+
+  const colIdx = idxData0 + 1;
+  const colLetra = colunaParaLetra(colIdx);
+  const cel = colLetra + '2';
+  const numLinhas = Math.max(999, aba.getMaxRows() - 1);
+  const intervalo = aba.getRange(2, colIdx, numLinhas, 1);
+
+  // Funciona tanto se a célula for Date real do Sheets quanto texto DD/MM/AAAA
+  const exprData =
+    'IF(ISNUMBER(' +
+    cel +
+    '),INT(' +
+    cel +
+    '),DATE(VALUE(RIGHT(' +
+    cel +
+    ',4)),VALUE(MID(' +
+    cel +
+    ',4,2)),VALUE(LEFT(' +
+    cel +
+    ',2))))';
+
+  const regraVerde = SpreadsheetApp.newConditionalFormatRule()
+    .whenFormulaSatisfied('=AND(' + cel + '<>"",' + exprData + '<=TODAY())')
+    .setBackground('#d1fae5')
+    .setFontColor('#065f46')
+    .setRanges([intervalo])
+    .build();
+
+  const regraAmarela = SpreadsheetApp.newConditionalFormatRule()
+    .whenFormulaSatisfied('=AND(' + cel + '<>"",' + exprData + '=TODAY()+1)')
+    .setBackground('#fef3c7')
+    .setFontColor('#92400e')
+    .setRanges([intervalo])
+    .build();
+
+  const regraCinza = SpreadsheetApp.newConditionalFormatRule()
+    .whenFormulaSatisfied('=AND(' + cel + '<>"",' + exprData + '>TODAY()+1)')
+    .setBackground('#e5e7eb')
+    .setFontColor('#374151')
+    .setRanges([intervalo])
+    .build();
+
+  // Mantém regras de outras colunas e substitui apenas as da coluna Data Agendada
+  const regrasAtuais = aba.getConditionalFormatRules().filter(function (regra) {
+    const ranges = regra.getRanges();
+    if (!ranges || ranges.length === 0) return true;
+    return !ranges.every(function (r) {
+      return r.getColumn() === colIdx && r.getNumColumns() === 1;
+    });
+  });
+
+  aba.setConditionalFormatRules(regrasAtuais.concat([regraVerde, regraAmarela, regraCinza]));
 }
 
 function buscarHorariosLivres(dataStr) {
@@ -861,12 +1320,23 @@ function responderJSON(objeto) {
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('Direção Certa')
+    .addItem('Atualizar layout e cores da planilha', 'atualizarLayoutECoresPlanilha')
+    .addSeparator()
     .addItem('Exportar Agendamentos (CSV)', 'exportarAgendamentosCSV')
     .addItem('Exportar ConfigDia (CSV)', 'exportarConfigDiaCSV')
     .addSeparator()
     .addItem('Importar Agendamentos (CSV)', 'abrirModalImportarAgendamentos')
     .addItem('Importar ConfigDia (CSV)', 'abrirModalImportarConfigDia')
     .addToUi();
+}
+
+function atualizarLayoutECoresPlanilha() {
+  const abaAgendamentos = obterOuCriarAba();
+  aplicarFormatacaoCondicionalDataAgendada(abaAgendamentos);
+  obterOuCriarAbaConfigDia();
+  SpreadsheetApp.getUi().alert(
+    'Pronto! Layout de ConfigDia (com Atualização Automática e Próximos Dias) e as 3 cores da coluna Data Agendada foram aplicados sem apagar seus dados.'
+  );
 }
 
 function exportarAgendamentosCSV() {
@@ -1054,6 +1524,8 @@ function importarAgendamentosCSV(conteudoCSV, modo) {
       intervalo.setValues(novasLinhas);
     }
 
+    aplicarFormatacaoCondicionalDataAgendada(aba);
+
     return {
       ok: true,
       importados: novasLinhas.length,
@@ -1081,23 +1553,39 @@ function importarConfigDiaCSV(conteudoCSV) {
     }
 
     const cabecalhoCSV = tabela[0].map(normalizarChaveCabecalho);
-    const cabecalhoDestino = CABECALHO_CONFIG_DIA.map(normalizarChaveCabecalho);
-    const rowCSV = tabela[1];
+    const cabecalhoDestino = CABECALHO_CONFIG_DIA_COMPLETO.map(normalizarChaveCabecalho);
 
-    const linhaConvertida = cabecalhoDestino.map(function (nomeCol) {
-      const idx = cabecalhoCSV.indexOf(nomeCol);
-      return idx !== -1 && idx < rowCSV.length ? sanitizarCelula(rowCSV[idx]) : '';
-    });
+    const linhasConvertidas = [];
+    for (let r = 1; r < tabela.length; r++) {
+      const rowCSV = tabela[r];
+      const temConteudo = rowCSV.some(function (v) { return String(v || '').trim() !== ''; });
+      if (!temConteudo) continue;
+
+      const linha = cabecalhoDestino.map(function (nomeCol, idxCol) {
+        if (idxCol === 7) return ''; // coluna H é separador visual
+        const idx = cabecalhoCSV.indexOf(nomeCol);
+        return idx !== -1 && idx < rowCSV.length ? sanitizarCelula(rowCSV[idx]) : '';
+      });
+      linhasConvertidas.push(linha);
+    }
+
+    if (linhasConvertidas.length === 0) {
+      return { ok: false, mensagem: 'Nenhuma linha válida encontrada no CSV de ConfigDia.' };
+    }
 
     const aba = obterOuCriarAbaConfigDia();
-    aba.getRange(1, 1, 1, CABECALHO_CONFIG_DIA.length).setValues([CABECALHO_CONFIG_DIA]).setFontWeight('bold');
-    const intervalo = aba.getRange(2, 1, 1, CABECALHO_CONFIG_DIA.length);
+    if (aba.getLastRow() >= 2) {
+      aba.getRange(2, 1, aba.getLastRow() - 1, 16).clearContent();
+    }
+
+    const intervalo = aba.getRange(2, 1, linhasConvertidas.length, 16);
     intervalo.setNumberFormat('@');
-    intervalo.setValues([linhaConvertida]);
+    intervalo.setValues(linhasConvertidas);
+    garantirEstruturaConfigDia(aba, false);
 
     return {
       ok: true,
-      mensagem: 'ConfigDia atualizada com sucesso!'
+      mensagem: 'ConfigDia atualizada com ' + linhasConvertidas.length + ' linha(s)!'
     };
   } catch (err) {
     return { ok: false, mensagem: 'Erro ao importar ConfigDia: ' + (err && err.message ? err.message : err) };
