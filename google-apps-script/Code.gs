@@ -1094,6 +1094,24 @@ function colunaParaLetra(indice1Based) {
 }
 
 /**
+ * Detecta o separador de argumentos exigido por setFormula() / whenFormulaSatisfied()
+ * de acordo com a localidade da planilha:
+ *   - Brasil / pt_BR e maioria dos países: ';'
+ *   - EUA / en_US e localidades com ponto decimal: ','
+ * Os nomes das funções continuam sempre em inglês (obrigatório no Apps Script).
+ */
+function obterSeparadorFormula(planilha) {
+  const loc = String(
+    (planilha && typeof planilha.getSpreadsheetLocale === 'function' && planilha.getSpreadsheetLocale()) ||
+      'pt_BR'
+  ).toLowerCase();
+  if (/^(en|zh|ja|ko|th|he|hi|bn|es_mx)/.test(loc)) {
+    return ',';
+  }
+  return ';';
+}
+
+/**
  * Aplica 3 cores automáticas na coluna "Data Agendada" da aba Agendamentos:
  *   - Verde   (#b7e1cd / texto #065f46): dia já passou ou é HOJE
  *   - Amarelo (#fce8b2 / texto #92400e): dia agendado é AMANHÃ
@@ -1113,37 +1131,32 @@ function aplicarFormatacaoCondicionalDataAgendada(aba) {
   const cel = colLetra + '2';
   const numLinhas = Math.max(1, aba.getMaxRows() - 1);
   const intervalo = aba.getRange(2, colIdx, numLinhas, 1);
+  const S = obterSeparadorFormula(typeof aba.getParent === 'function' ? aba.getParent() : null);
 
   // Funciona tanto para Date real do Sheets quanto para texto DD/MM/AAAA
   const exprData =
-    'IF(ISNUMBER(' +
-    cel +
-    '),INT(' +
-    cel +
-    '),DATE(VALUE(RIGHT(' +
-    cel +
-    ',4)),VALUE(MID(' +
-    cel +
-    ',4,2)),VALUE(LEFT(' +
-    cel +
-    ',2))))';
+    'IF(ISNUMBER(' + cel + ')' + S +
+    'INT(' + cel + ')' + S +
+    'DATE(VALUE(RIGHT(' + cel + S + '4))' + S +
+    'VALUE(MID(' + cel + S + '4' + S + '2))' + S +
+    'VALUE(LEFT(' + cel + S + '2))))';
 
   const regraVerde = SpreadsheetApp.newConditionalFormatRule()
-    .whenFormulaSatisfied('=AND(' + cel + '<>"",' + exprData + '<=TODAY())')
+    .whenFormulaSatisfied('=AND(' + cel + '<>""' + S + exprData + '<=TODAY())')
     .setBackground('#b7e1cd')
     .setFontColor('#065f46')
     .setRanges([intervalo])
     .build();
 
   const regraAmarela = SpreadsheetApp.newConditionalFormatRule()
-    .whenFormulaSatisfied('=AND(' + cel + '<>"",' + exprData + '=TODAY()+1)')
+    .whenFormulaSatisfied('=AND(' + cel + '<>""' + S + exprData + '=TODAY()+1)')
     .setBackground('#fce8b2')
     .setFontColor('#92400e')
     .setRanges([intervalo])
     .build();
 
   const regraCinza = SpreadsheetApp.newConditionalFormatRule()
-    .whenFormulaSatisfied('=AND(' + cel + '<>"",' + exprData + '>TODAY()+1)')
+    .whenFormulaSatisfied('=AND(' + cel + '<>""' + S + exprData + '>TODAY()+1)')
     .setBackground('#e0e0e0')
     .setFontColor('#374151')
     .setRanges([intervalo])
@@ -1240,6 +1253,7 @@ function criarOuAtualizarAbaPainel() {
   const nomeA = CONFIG.SHEET_NAME;
   const nomeC = CONFIG.SHEET_CONFIG_DIA;
   const padraoTotal = CONFIG.LIMITES_PADRAO.limiteTotal;
+  const S = obterSeparadorFormula(planilha);
 
   // ==================== BLOCO 1: CABEÇALHO + KPIs ====================
   aba.getRange('A1:K1')
@@ -1263,10 +1277,10 @@ function criarOuAtualizarAbaPainel() {
   ];
   const kpiFormulas = [
     '=COUNTA(' + nomeA + '!D2:D)',
-    '=COUNTIF(' + nomeA + '!B2:B,"Ativo")',
-    '=COUNTIF(' + nomeA + '!B2:B,"Pendente")',
-    '=COUNTIFS(' + nomeA + '!D2:D,"<>",' + nomeA + '!G2:G,"")',
-    '=IF(' + nomeC + '!I2="","Não",' + nomeC + '!I2)',
+    '=COUNTIF(' + nomeA + '!B2:B' + S + '"Ativo")',
+    '=COUNTIF(' + nomeA + '!B2:B' + S + '"Pendente")',
+    '=COUNTIFS(' + nomeA + '!D2:D' + S + '"<>"' + S + nomeA + '!G2:G' + S + '"")',
+    '=IF(' + nomeC + '!I2=""' + S + '"Não"' + S + nomeC + '!I2)',
     '=COUNTA(' + nomeC + '!J2:J)'
   ];
   const kpiCores = ['#dbeafe', '#d1fae5', '#fef3c7', '#fee2e2', '#e0e7ff', '#f3f4f6'];
@@ -1314,13 +1328,13 @@ function criarOuAtualizarAbaPainel() {
     ['Renovação - Pessoal'],
     ['Outras / Não informada']
   ]);
-  aba.getRange('B9').setFormula('=COUNTIF(' + nomeA + '!C2:C,"Primeira Habilitação")');
-  aba.getRange('B10').setFormula('=COUNTIF(' + nomeA + '!C2:C,"Renovação - Profissional")');
-  aba.getRange('B11').setFormula('=COUNTIF(' + nomeA + '!C2:C,"Renovação - Pessoal")');
-  aba.getRange('B12').setFormula('=MAX(0,$A$4-SUM(B9:B11))');
+  aba.getRange('B9').setFormula('=COUNTIF(' + nomeA + '!C2:C' + S + '"Primeira Habilitação")');
+  aba.getRange('B10').setFormula('=COUNTIF(' + nomeA + '!C2:C' + S + '"Renovação - Profissional")');
+  aba.getRange('B11').setFormula('=COUNTIF(' + nomeA + '!C2:C' + S + '"Renovação - Pessoal")');
+  aba.getRange('B12').setFormula('=MAX(0' + S + '$A$4-SUM(B9:B11))');
 
   for (let r = 9; r <= 12; r++) {
-    aba.getRange(r, 3).setFormula('=IF($A$4=0,0,B' + r + '/$A$4)');
+    aba.getRange(r, 3).setFormula('=IF($A$4=0' + S + '0' + S + 'B' + r + '/$A$4)');
   }
   aba.getRange('C9:C12').setNumberFormat('0.0%');
   aba.getRange('B9:C12').setHorizontalAlignment('center');
@@ -1341,33 +1355,33 @@ function criarOuAtualizarAbaPainel() {
     .setWrap(true);
 
   aba.getRange('E9').setFormula(
-    '=IFERROR(ARRAY_CONSTRAIN(FILTER({' +
-      nomeC + '!A2:A,' + nomeC + '!E2:E},(' +
+    '=IFERROR(ARRAY_CONSTRAIN(FILTER(HSTACK(' +
+      nomeC + '!A2:A' + S + nomeC + '!E2:E)' + S + '(' +
       nomeC + '!A2:A<>"")*((LOWER(' + nomeC + '!E2:E)="sim")+(LOWER(' +
       nomeC + '!E2:E)="ativo")+(LOWER(' + nomeC + '!E2:E)="parcial")+(LOWER(' +
-      nomeC + '!E2:E)="parcialmente ativo"))),8,2),"Nenhum dia ativo")'
+      nomeC + '!E2:E)="parcialmente ativo")))' + S + '8' + S + '2)' + S + '"Nenhum dia ativo")'
   );
 
   for (let r = 9; r <= 16; r++) {
-    const condVazio = 'OR(E' + r + '="",E' + r + '="Nenhum dia ativo")';
+    const condVazio = 'OR(E' + r + '=""' + S + 'E' + r + '="Nenhum dia ativo")';
     const matchData =
-      '(' + nomeA + '!$J$2:$J<>"")*(TEXT(' + nomeA + '!$J$2:$J,"dd/mm/yyyy")=TEXT(E' + r + ',"dd/mm/yyyy"))';
-    const limiteExpr = 'IFERROR(INDEX(' + nomeC + '!$G$2:$G,MATCH(E' + r + ',' + nomeC + '!$A$2:$A,0)),' + padraoTotal + ')';
+      '(' + nomeA + '!$J$2:$J<>"")*(TEXT(' + nomeA + '!$J$2:$J' + S + '"dd/mm/yyyy")=TEXT(E' + r + S + '"dd/mm/yyyy"))';
+    const limiteExpr = 'IFERROR(INDEX(' + nomeC + '!$G$2:$G' + S + 'MATCH(E' + r + S + nomeC + '!$A$2:$A' + S + '0))' + S + padraoTotal + ')';
 
     aba.getRange(r, 7).setFormula(
-      '=IF(' + condVazio + ',"",SUMPRODUCT(' + matchData + '*(' + nomeA + '!$C$2:$C="Primeira Habilitação")))'
+      '=IF(' + condVazio + S + '""' + S + 'SUMPRODUCT(' + matchData + '*(' + nomeA + '!$C$2:$C="Primeira Habilitação")))'
     );
     aba.getRange(r, 8).setFormula(
-      '=IF(' + condVazio + ',"",SUMPRODUCT(' + matchData + '*(' + nomeA + '!$C$2:$C="Renovação - Profissional")))'
+      '=IF(' + condVazio + S + '""' + S + 'SUMPRODUCT(' + matchData + '*(' + nomeA + '!$C$2:$C="Renovação - Profissional")))'
     );
     aba.getRange(r, 9).setFormula(
-      '=IF(' + condVazio + ',"",SUMPRODUCT(' + matchData + '*(' + nomeA + '!$C$2:$C="Renovação - Pessoal")))'
+      '=IF(' + condVazio + S + '""' + S + 'SUMPRODUCT(' + matchData + '*(' + nomeA + '!$C$2:$C="Renovação - Pessoal")))'
     );
     aba.getRange(r, 10).setFormula(
-      '=IF(' + condVazio + ',"",SUMPRODUCT(' + matchData + ')&" / "&' + limiteExpr + ')'
+      '=IF(' + condVazio + S + '""' + S + 'SUMPRODUCT(' + matchData + ')&" / "&' + limiteExpr + ')'
     );
     aba.getRange(r, 11).setFormula(
-      '=IF(' + condVazio + ',"",MAX(0,' + limiteExpr + '-SUMPRODUCT(' + matchData + ')))'
+      '=IF(' + condVazio + S + '""' + S + 'MAX(0' + S + limiteExpr + '-SUMPRODUCT(' + matchData + ')))'
     );
   }
   aba.getRange('E9:K16').setHorizontalAlignment('center');
@@ -1388,11 +1402,11 @@ function criarOuAtualizarAbaPainel() {
 
   aba.getRange('A16').setFormula(
     '=IFERROR(ARRAY_CONSTRAIN(SORT(QUERY(' +
-      nomeA + '!H2:H,"select H, count(H) where H is not null and H <> \'\' group by H label count(H) \'\'",0),2,FALSE),13,2),"Nenhum registro")'
+      nomeA + '!H2:H' + S + '"select H, count(H) where H is not null and H <> \'\' group by H label count(H) \'\'"' + S + '0)' + S + '2' + S + 'FALSE)' + S + '13' + S + '2)' + S + '"Nenhum registro")'
   );
   for (let r = 16; r <= 28; r++) {
     aba.getRange(r, 3).setFormula(
-      '=IF(OR(A' + r + '="",A' + r + '="Nenhum registro"),"",IF($A$4=0,0,B' + r + '/$A$4))'
+      '=IF(OR(A' + r + '=""' + S + 'A' + r + '="Nenhum registro")' + S + '""' + S + 'IF($A$4=0' + S + '0' + S + 'B' + r + '/$A$4))'
     );
   }
   aba.getRange('C16:C28').setNumberFormat('0.0%');
@@ -1414,36 +1428,38 @@ function criarOuAtualizarAbaPainel() {
     .setWrap(true);
 
   const exprDataCfg =
-    'IF(ISNUMBER(' + nomeC + '!A2:A),INT(' + nomeC + '!A2:A),' +
-    'DATE(VALUE(RIGHT(' + nomeC + '!A2:A,4)),VALUE(MID(' + nomeC + '!A2:A,4,2)),VALUE(LEFT(' + nomeC + '!A2:A,2))))';
+    'IF(ISNUMBER(' + nomeC + '!A2:A)' + S + 'INT(' + nomeC + '!A2:A)' + S +
+    'DATE(VALUE(RIGHT(' + nomeC + '!A2:A' + S + '4))' + S +
+    'VALUE(MID(' + nomeC + '!A2:A' + S + '4' + S + '2))' + S +
+    'VALUE(LEFT(' + nomeC + '!A2:A' + S + '2))))';
 
   aba.getRange('E20').setFormula(
-    '=IFERROR(ARRAY_CONSTRAIN(FILTER({' +
-      nomeC + '!A2:A,' + nomeC + '!E2:E},(' +
+    '=IFERROR(ARRAY_CONSTRAIN(FILTER(HSTACK(' +
+      nomeC + '!A2:A' + S + nomeC + '!E2:E)' + S + '(' +
       nomeC + '!A2:A<>"")*((LOWER(' + nomeC + '!E2:E)="não")+(LOWER(' +
       nomeC + '!E2:E)="nao")+(LOWER(' + nomeC + '!E2:E)="inativo")+(IFERROR(' +
-      exprDataCfg + ',TODAY()+9999)<TODAY()))),9,2),"Nenhum dia encerrado")'
+      exprDataCfg + S + 'TODAY()+9999)<TODAY())))' + S + '9' + S + '2)' + S + '"Nenhum dia encerrado")'
   );
 
   for (let r = 20; r <= 28; r++) {
-    const condVazio = 'OR(E' + r + '="",E' + r + '="Nenhum dia encerrado")';
+    const condVazio = 'OR(E' + r + '=""' + S + 'E' + r + '="Nenhum dia encerrado")';
     const matchData =
-      '(' + nomeA + '!$J$2:$J<>"")*(TEXT(' + nomeA + '!$J$2:$J,"dd/mm/yyyy")=TEXT(E' + r + ',"dd/mm/yyyy"))';
+      '(' + nomeA + '!$J$2:$J<>"")*(TEXT(' + nomeA + '!$J$2:$J' + S + '"dd/mm/yyyy")=TEXT(E' + r + S + '"dd/mm/yyyy"))';
 
     aba.getRange(r, 7).setFormula(
-      '=IF(' + condVazio + ',"",SUMPRODUCT(' + matchData + '*(' + nomeA + '!$C$2:$C="Primeira Habilitação")))'
+      '=IF(' + condVazio + S + '""' + S + 'SUMPRODUCT(' + matchData + '*(' + nomeA + '!$C$2:$C="Primeira Habilitação")))'
     );
     aba.getRange(r, 8).setFormula(
-      '=IF(' + condVazio + ',"",SUMPRODUCT(' + matchData + '*(' + nomeA + '!$C$2:$C="Renovação - Profissional")))'
+      '=IF(' + condVazio + S + '""' + S + 'SUMPRODUCT(' + matchData + '*(' + nomeA + '!$C$2:$C="Renovação - Profissional")))'
     );
     aba.getRange(r, 9).setFormula(
-      '=IF(' + condVazio + ',"",SUMPRODUCT(' + matchData + '*(' + nomeA + '!$C$2:$C="Renovação - Pessoal")))'
+      '=IF(' + condVazio + S + '""' + S + 'SUMPRODUCT(' + matchData + '*(' + nomeA + '!$C$2:$C="Renovação - Pessoal")))'
     );
     aba.getRange(r, 10).setFormula(
-      '=IF(' + condVazio + ',"",SUMPRODUCT(' + matchData + '))'
+      '=IF(' + condVazio + S + '""' + S + 'SUMPRODUCT(' + matchData + '))'
     );
     aba.getRange(r, 11).setFormula(
-      '=IF(' + condVazio + ',"",SUMPRODUCT(' + matchData + '*(' + nomeA + '!$B$2:$B="Pendente")))'
+      '=IF(' + condVazio + S + '""' + S + 'SUMPRODUCT(' + matchData + '*(' + nomeA + '!$B$2:$B="Pendente")))'
     );
   }
   aba.getRange('E20:K28').setHorizontalAlignment('center');
@@ -1462,15 +1478,15 @@ function criarOuAtualizarAbaPainel() {
     .setFontWeight('bold')
     .setHorizontalAlignment('center');
   aba.getRange('A32').setFormula(
-    '=IFERROR(FILTER({' +
-      nomeA + '!D2:D,' +
-      nomeA + '!F2:F,' +
-      nomeA + '!E2:E,' +
-      nomeA + '!C2:C,' +
-      nomeA + '!B2:B,' +
-      nomeA + '!J2:J},(' +
+    '=IFERROR(FILTER(HSTACK(' +
+      nomeA + '!D2:D' + S +
+      nomeA + '!F2:F' + S +
+      nomeA + '!E2:E' + S +
+      nomeA + '!C2:C' + S +
+      nomeA + '!B2:B' + S +
+      nomeA + '!J2:J)' + S + '(' +
       nomeA + '!D2:D<>"")*(' +
-      nomeA + '!G2:G="")),"Todos cadastraram WhatsApp!")'
+      nomeA + '!G2:G=""))' + S + '"Todos cadastraram WhatsApp!")'
   );
   aba.getRange('A31:F46').setBorder(true, true, true, true, true, true, '#cbd5e1', SpreadsheetApp.BorderStyle.SOLID);
 
@@ -1487,13 +1503,13 @@ function criarOuAtualizarAbaPainel() {
     .setFontWeight('bold')
     .setHorizontalAlignment('center');
   aba.getRange('H32').setFormula(
-    '=IFERROR(FILTER({' +
-      nomeA + '!D2:D,' +
-      nomeA + '!G2:G,' +
-      nomeA + '!F2:F,' +
-      nomeA + '!J2:J},(' +
+    '=IFERROR(FILTER(HSTACK(' +
+      nomeA + '!D2:D' + S +
+      nomeA + '!G2:G' + S +
+      nomeA + '!F2:F' + S +
+      nomeA + '!J2:J)' + S + '(' +
       nomeA + '!D2:D<>"")*(LOWER(' +
-      nomeA + '!B2:B)="pendente")),"Nenhum processo pendente!")'
+      nomeA + '!B2:B)="pendente"))' + S + '"Nenhum processo pendente!")'
   );
   aba.getRange('H31:K46').setBorder(true, true, true, true, true, true, '#cbd5e1', SpreadsheetApp.BorderStyle.SOLID);
 
