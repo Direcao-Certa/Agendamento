@@ -302,13 +302,20 @@
       btnEnviar.textContent = 'Confirmando...';
     }
 
+    const lowerTrilha = respostaInicial.toLowerCase();
+    const processoStatus =
+      lowerTrilha.indexOf('sem processo') !== -1 ||
+      lowerTrilha.indexOf('processo: não') !== -1 ||
+      lowerTrilha.indexOf('processo: nao') !== -1
+        ? 'Pendente'
+        : 'Ativo';
+
     const payload = {
       modoDiaUnico: true,
+      processo: processoStatus,
       categoria: categoria,
       respostaInicial: respostaInicial,
-      primeiraVez: primeiraVez,
       nome: nome,
-      idade: idadeNumero,
       cpf: cpfFormatado,
       email: email,
       whatsapp: whatsappFormatado,
