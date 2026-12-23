@@ -20,6 +20,9 @@ const CONFIG = {
   // Nome da aba criada automaticamente para gerenciar os dias disponíveis e a fila
   SHEET_CONFIG_DIA: 'ConfigDia',
 
+  // Nome da aba criada automaticamente para o painel de visualizações
+  SHEET_PAINEL: 'Painel',
+
   // Fuso horário usado para datas e horários de registro
   TIMEZONE: 'America/Sao_Paulo',
 
@@ -280,8 +283,10 @@ function testarPermissoes() {
   const aba = obterOuCriarAba();
   aplicarFormatacaoCondicionalDataAgendada(aba);
   const abaConfig = obterOuCriarAbaConfigDia();
+  const abaPainel = criarOuAtualizarAbaPainel();
   Logger.log('Planilha OK: ' + aba.getName());
   Logger.log('ConfigDia OK: ' + abaConfig.getName());
+  Logger.log('Painel OK: ' + abaPainel.getName());
 }
 
 /**
@@ -1163,6 +1168,7 @@ function aplicarFormatacaoCondicionalDataAgendada(aba) {
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('Direção Certa')
+    .addItem('Criar / Atualizar Painel de Visualizações', 'atualizarAbaPainelMenu')
     .addItem('Atualizar layout e cores da planilha', 'atualizarLayoutECoresPlanilha')
     .addSeparator()
     .addItem('Exportar Agendamentos (CSV)', 'exportarAgendamentosCSV')
@@ -1173,18 +1179,361 @@ function onOpen() {
     .addToUi();
 }
 
+function atualizarAbaPainelMenu() {
+  obterOuCriarAba();
+  obterOuCriarAbaConfigDia();
+  criarOuAtualizarAbaPainel();
+  SpreadsheetApp.getUi().alert(
+    'Painel de Visualizações criado/atualizado com sucesso na aba "' + CONFIG.SHEET_PAINEL + '"!'
+  );
+}
+
 function atualizarLayoutECoresPlanilha() {
   const abaAgendamentos = obterOuCriarAba();
   migrarColunasAgendamentos(abaAgendamentos);
   aplicarFormatacaoCondicionalDataAgendada(abaAgendamentos);
   obterOuCriarAbaConfigDia();
+  criarOuAtualizarAbaPainel();
   SpreadsheetApp.getUi().alert(
     'Pronto!\n\n' +
       '• Colunas antigas (Idade, Primeira Vez, ID do Evento) removidas.\n' +
       '• Resposta Inicial renomeada para Processo (Ativo / Pendente).\n' +
       '• Layout simplificado de ConfigDia aplicado (A:G + I + J).\n' +
-      '• 3 cores automáticas aplicadas na coluna Data Agendada (Verde / Amarelo / Cinza).'
+      '• 3 cores automáticas aplicadas na coluna Data Agendada (Verde / Amarelo / Cinza).\n' +
+      '• Aba "' + CONFIG.SHEET_PAINEL + '" criada/atualizada com todas as visualizações.'
   );
+}
+
+/**
+ * Cria ou reconstrói a aba "Painel" usando apenas fórmulas nativas do Google Sheets
+ * (em inglês com vírgula, traduzidas automaticamente para português pelo Sheets).
+ * Nunca modifica nem apaga dados das abas Agendamentos ou ConfigDia.
+ */
+function criarOuAtualizarAbaPainel() {
+  const planilha = SpreadsheetApp.getActiveSpreadsheet();
+  let aba = planilha.getSheetByName(CONFIG.SHEET_PAINEL);
+  if (!aba) {
+    aba = planilha.insertSheet(CONFIG.SHEET_PAINEL);
+  } else {
+    aba.getCharts().forEach(function (grafico) {
+      aba.removeChart(grafico);
+    });
+    aba.clear();
+  }
+
+  try {
+    aba.setHiddenGridlines(true);
+  } catch (err) {
+    // Opcional dependendo da versão do Sheets
+  }
+
+  // Garante espaço suficiente para o painel + gráfico em M3
+  const minLinhas = 60;
+  const minColunas = 20;
+  if (aba.getMaxRows() < minLinhas) {
+    aba.insertRowsAfter(aba.getMaxRows(), minLinhas - aba.getMaxRows());
+  }
+  if (aba.getMaxColumns() < minColunas) {
+    aba.insertColumnsAfter(aba.getMaxColumns(), minColunas - aba.getMaxColumns());
+  }
+
+  const nomeA = CONFIG.SHEET_NAME;
+  const nomeC = CONFIG.SHEET_CONFIG_DIA;
+  const padraoTotal = CONFIG.LIMITES_PADRAO.limiteTotal;
+
+  // ==================== BLOCO 1: CABEÇALHO + KPIs ====================
+  aba.getRange('A1:K1')
+    .merge()
+    .setValue('PAINEL DE CONTROLE — ' + String(CONFIG.NOME_EMPRESA || 'DIREÇÃO CERTA').toUpperCase())
+    .setBackground('#1e3a8a')
+    .setFontColor('#ffffff')
+    .setFontWeight('bold')
+    .setFontSize(14)
+    .setHorizontalAlignment('center')
+    .setVerticalAlignment('middle');
+  aba.setRowHeight(1, 42);
+
+  const kpiTitulos = [
+    'Total de Agendamentos',
+    'Processo Ativo',
+    'Processo Pendente',
+    'Sem WhatsApp',
+    'Atualização Automática',
+    'Dias na Fila'
+  ];
+  const kpiFormulas = [
+    '=COUNTA(' + nomeA + '!D2:D)',
+    '=COUNTIF(' + nomeA + '!B2:B,"Ativo")',
+    '=COUNTIF(' + nomeA + '!B2:B,"Pendente")',
+    '=COUNTIFS(' + nomeA + '!D2:D,"<>",' + nomeA + '!G2:G,"")',
+    '=IF(' + nomeC + '!I2="","Não",' + nomeC + '!I2)',
+    '=COUNTA(' + nomeC + '!J2:J)'
+  ];
+  const kpiCores = ['#dbeafe', '#d1fae5', '#fef3c7', '#fee2e2', '#e0e7ff', '#f3f4f6'];
+
+  aba.getRange('A3:F3')
+    .setValues([kpiTitulos])
+    .setFontWeight('bold')
+    .setFontSize(9)
+    .setFontColor('#374151')
+    .setHorizontalAlignment('center')
+    .setVerticalAlignment('middle')
+    .setWrap(true);
+  aba.setRowHeight(3, 30);
+
+  for (let i = 0; i < kpiFormulas.length; i++) {
+    aba.getRange(3, i + 1).setBackground(kpiCores[i]);
+    aba.getRange(4, i + 1)
+      .setFormula(kpiFormulas[i])
+      .setBackground(kpiCores[i])
+      .setFontSize(16)
+      .setFontWeight('bold')
+      .setHorizontalAlignment('center')
+      .setVerticalAlignment('middle');
+  }
+  aba.setRowHeight(4, 38);
+  aba.getRange('A3:F4').setBorder(true, true, true, true, true, true, '#cbd5e1', SpreadsheetApp.BorderStyle.SOLID);
+
+  // ==================== BLOCO 2: CLIENTES POR CLASSE (A7:C12) ====================
+  aba.getRange('A7:C7')
+    .merge()
+    .setValue('CLIENTES MARCADOS POR CLASSE')
+    .setBackground('#1d4ed8')
+    .setFontColor('#ffffff')
+    .setFontWeight('bold')
+    .setHorizontalAlignment('left');
+  aba.getRange('A8:C8')
+    .setValues([['Classe', 'Quantidade', '% do Total']])
+    .setBackground('#dbeafe')
+    .setFontWeight('bold')
+    .setHorizontalAlignment('center');
+
+  aba.getRange('A9:A12').setValues([
+    ['Primeira Habilitação'],
+    ['Renovação - Profissional'],
+    ['Renovação - Pessoal'],
+    ['Outras / Não informada']
+  ]);
+  aba.getRange('B9').setFormula('=COUNTIF(' + nomeA + '!C2:C,"Primeira Habilitação")');
+  aba.getRange('B10').setFormula('=COUNTIF(' + nomeA + '!C2:C,"Renovação - Profissional")');
+  aba.getRange('B11').setFormula('=COUNTIF(' + nomeA + '!C2:C,"Renovação - Pessoal")');
+  aba.getRange('B12').setFormula('=MAX(0,$A$4-SUM(B9:B11))');
+
+  for (let r = 9; r <= 12; r++) {
+    aba.getRange(r, 3).setFormula('=IF($A$4=0,0,B' + r + '/$A$4)');
+  }
+  aba.getRange('C9:C12').setNumberFormat('0.0%');
+  aba.getRange('B9:C12').setHorizontalAlignment('center');
+  aba.getRange('A8:C12').setBorder(true, true, true, true, true, true, '#cbd5e1', SpreadsheetApp.BorderStyle.SOLID);
+
+  // ==================== BLOCO 3: DIAS ATIVOS E PARCIAIS (E7:K16) ====================
+  aba.getRange('E7:K7')
+    .merge()
+    .setValue('DIAS ATIVOS E PARCIAIS')
+    .setBackground('#047857')
+    .setFontColor('#ffffff')
+    .setFontWeight('bold');
+  aba.getRange('E8:K8')
+    .setValues([['Data', 'Status', 'Primeira', 'Profissional', 'Pessoal', 'Total / Limite', 'Vagas Restantes']])
+    .setBackground('#d1fae5')
+    .setFontWeight('bold')
+    .setHorizontalAlignment('center')
+    .setWrap(true);
+
+  aba.getRange('E9').setFormula(
+    '=IFERROR(ARRAY_CONSTRAIN(FILTER({' +
+      nomeC + '!A2:A,' + nomeC + '!E2:E},(' +
+      nomeC + '!A2:A<>"")*((LOWER(' + nomeC + '!E2:E)="sim")+(LOWER(' +
+      nomeC + '!E2:E)="ativo")+(LOWER(' + nomeC + '!E2:E)="parcial")+(LOWER(' +
+      nomeC + '!E2:E)="parcialmente ativo"))),8,2),"Nenhum dia ativo")'
+  );
+
+  for (let r = 9; r <= 16; r++) {
+    const condVazio = 'OR(E' + r + '="",E' + r + '="Nenhum dia ativo")';
+    const matchData =
+      '(' + nomeA + '!$J$2:$J<>"")*(TEXT(' + nomeA + '!$J$2:$J,"dd/mm/yyyy")=TEXT(E' + r + ',"dd/mm/yyyy"))';
+    const limiteExpr = 'IFERROR(INDEX(' + nomeC + '!$G$2:$G,MATCH(E' + r + ',' + nomeC + '!$A$2:$A,0)),' + padraoTotal + ')';
+
+    aba.getRange(r, 7).setFormula(
+      '=IF(' + condVazio + ',"",SUMPRODUCT(' + matchData + '*(' + nomeA + '!$C$2:$C="Primeira Habilitação")))'
+    );
+    aba.getRange(r, 8).setFormula(
+      '=IF(' + condVazio + ',"",SUMPRODUCT(' + matchData + '*(' + nomeA + '!$C$2:$C="Renovação - Profissional")))'
+    );
+    aba.getRange(r, 9).setFormula(
+      '=IF(' + condVazio + ',"",SUMPRODUCT(' + matchData + '*(' + nomeA + '!$C$2:$C="Renovação - Pessoal")))'
+    );
+    aba.getRange(r, 10).setFormula(
+      '=IF(' + condVazio + ',"",SUMPRODUCT(' + matchData + ')&" / "&' + limiteExpr + ')'
+    );
+    aba.getRange(r, 11).setFormula(
+      '=IF(' + condVazio + ',"",MAX(0,' + limiteExpr + '-SUMPRODUCT(' + matchData + ')))'
+    );
+  }
+  aba.getRange('E9:K16').setHorizontalAlignment('center');
+  aba.getRange('E8:K16').setBorder(true, true, true, true, true, true, '#cbd5e1', SpreadsheetApp.BorderStyle.SOLID);
+
+  // ==================== BLOCO 4: PESSOAS POR CIDADE (A14:C28) ====================
+  aba.getRange('A14:C14')
+    .merge()
+    .setValue('PESSOAS POR CIDADE (NASCIMENTO)')
+    .setBackground('#4338ca')
+    .setFontColor('#ffffff')
+    .setFontWeight('bold');
+  aba.getRange('A15:C15')
+    .setValues([['Município de Nascimento', 'Quantidade', '% do Total']])
+    .setBackground('#e0e7ff')
+    .setFontWeight('bold')
+    .setHorizontalAlignment('center');
+
+  aba.getRange('A16').setFormula(
+    '=IFERROR(ARRAY_CONSTRAIN(SORT(QUERY(' +
+      nomeA + '!H2:H,"select H, count(H) where H is not null and H <> \'\' group by H label count(H) \'\'",0),2,FALSE),13,2),"Nenhum registro")'
+  );
+  for (let r = 16; r <= 28; r++) {
+    aba.getRange(r, 3).setFormula(
+      '=IF(OR(A' + r + '="",A' + r + '="Nenhum registro"),"",IF($A$4=0,0,B' + r + '/$A$4))'
+    );
+  }
+  aba.getRange('C16:C28').setNumberFormat('0.0%');
+  aba.getRange('B16:C28').setHorizontalAlignment('center');
+  aba.getRange('A15:C28').setBorder(true, true, true, true, true, true, '#cbd5e1', SpreadsheetApp.BorderStyle.SOLID);
+
+  // ==================== BLOCO 5: DIAS ANTERIORES / ENCERRADOS (E18:K28) ====================
+  aba.getRange('E18:K18')
+    .merge()
+    .setValue('DIAS ANTERIORES / ENCERRADOS')
+    .setBackground('#4b5563')
+    .setFontColor('#ffffff')
+    .setFontWeight('bold');
+  aba.getRange('E19:K19')
+    .setValues([['Data', 'Status', 'Primeira', 'Profissional', 'Pessoal', 'Total', 'Pendentes']])
+    .setBackground('#e5e7eb')
+    .setFontWeight('bold')
+    .setHorizontalAlignment('center')
+    .setWrap(true);
+
+  const exprDataCfg =
+    'IF(ISNUMBER(' + nomeC + '!A2:A),INT(' + nomeC + '!A2:A),' +
+    'DATE(VALUE(RIGHT(' + nomeC + '!A2:A,4)),VALUE(MID(' + nomeC + '!A2:A,4,2)),VALUE(LEFT(' + nomeC + '!A2:A,2))))';
+
+  aba.getRange('E20').setFormula(
+    '=IFERROR(ARRAY_CONSTRAIN(FILTER({' +
+      nomeC + '!A2:A,' + nomeC + '!E2:E},(' +
+      nomeC + '!A2:A<>"")*((LOWER(' + nomeC + '!E2:E)="não")+(LOWER(' +
+      nomeC + '!E2:E)="nao")+(LOWER(' + nomeC + '!E2:E)="inativo")+(IFERROR(' +
+      exprDataCfg + ',TODAY()+9999)<TODAY()))),9,2),"Nenhum dia encerrado")'
+  );
+
+  for (let r = 20; r <= 28; r++) {
+    const condVazio = 'OR(E' + r + '="",E' + r + '="Nenhum dia encerrado")';
+    const matchData =
+      '(' + nomeA + '!$J$2:$J<>"")*(TEXT(' + nomeA + '!$J$2:$J,"dd/mm/yyyy")=TEXT(E' + r + ',"dd/mm/yyyy"))';
+
+    aba.getRange(r, 7).setFormula(
+      '=IF(' + condVazio + ',"",SUMPRODUCT(' + matchData + '*(' + nomeA + '!$C$2:$C="Primeira Habilitação")))'
+    );
+    aba.getRange(r, 8).setFormula(
+      '=IF(' + condVazio + ',"",SUMPRODUCT(' + matchData + '*(' + nomeA + '!$C$2:$C="Renovação - Profissional")))'
+    );
+    aba.getRange(r, 9).setFormula(
+      '=IF(' + condVazio + ',"",SUMPRODUCT(' + matchData + '*(' + nomeA + '!$C$2:$C="Renovação - Pessoal")))'
+    );
+    aba.getRange(r, 10).setFormula(
+      '=IF(' + condVazio + ',"",SUMPRODUCT(' + matchData + '))'
+    );
+    aba.getRange(r, 11).setFormula(
+      '=IF(' + condVazio + ',"",SUMPRODUCT(' + matchData + '*(' + nomeA + '!$B$2:$B="Pendente")))'
+    );
+  }
+  aba.getRange('E20:K28').setHorizontalAlignment('center');
+  aba.getRange('E19:K28').setBorder(true, true, true, true, true, true, '#cbd5e1', SpreadsheetApp.BorderStyle.SOLID);
+
+  // ==================== BLOCO 6: LISTA SEM WHATSAPP (A30:F...) ====================
+  aba.getRange('A30:F30')
+    .merge()
+    .setValue('PESSOAS QUE NÃO COLOCARAM WHATSAPP')
+    .setBackground('#b91c1c')
+    .setFontColor('#ffffff')
+    .setFontWeight('bold');
+  aba.getRange('A31:F31')
+    .setValues([['Nome', 'E-mail', 'CPF', 'Categoria', 'Processo', 'Data Agendada']])
+    .setBackground('#fee2e2')
+    .setFontWeight('bold')
+    .setHorizontalAlignment('center');
+  aba.getRange('A32').setFormula(
+    '=IFERROR(FILTER({' +
+      nomeA + '!D2:D,' +
+      nomeA + '!F2:F,' +
+      nomeA + '!E2:E,' +
+      nomeA + '!C2:C,' +
+      nomeA + '!B2:B,' +
+      nomeA + '!J2:J},(' +
+      nomeA + '!D2:D<>"")*(' +
+      nomeA + '!G2:G="")),"Todos cadastraram WhatsApp!")'
+  );
+  aba.getRange('A31:F46').setBorder(true, true, true, true, true, true, '#cbd5e1', SpreadsheetApp.BorderStyle.SOLID);
+
+  // ==================== BLOCO 7: PROCESSOS PENDENTES (H30:K...) ====================
+  aba.getRange('H30:K30')
+    .merge()
+    .setValue('PESSOAS COM PROCESSO PENDENTE')
+    .setBackground('#b45309')
+    .setFontColor('#ffffff')
+    .setFontWeight('bold');
+  aba.getRange('H31:K31')
+    .setValues([['Nome', 'WhatsApp', 'E-mail', 'Data Agendada']])
+    .setBackground('#fef3c7')
+    .setFontWeight('bold')
+    .setHorizontalAlignment('center');
+  aba.getRange('H32').setFormula(
+    '=IFERROR(FILTER({' +
+      nomeA + '!D2:D,' +
+      nomeA + '!G2:G,' +
+      nomeA + '!F2:F,' +
+      nomeA + '!J2:J},(' +
+      nomeA + '!D2:D<>"")*(LOWER(' +
+      nomeA + '!B2:B)="pendente")),"Nenhum processo pendente!")'
+  );
+  aba.getRange('H31:K46').setBorder(true, true, true, true, true, true, '#cbd5e1', SpreadsheetApp.BorderStyle.SOLID);
+
+  // ==================== LARGURAS DE COLUNA ====================
+  const larguras = {
+    1: 210, // A
+    2: 120, // B
+    3: 110, // C
+    4: 135, // D
+    5: 125, // E
+    6: 115, // F
+    7: 95,  // G
+    8: 125, // H
+    9: 115, // I
+    10: 125, // J
+    11: 115  // K
+  };
+  Object.keys(larguras).forEach(function (col) {
+    aba.setColumnWidth(Number(col), larguras[col]);
+  });
+
+  // ==================== GRÁFICO AUTOMÁTICO (M3) ====================
+  try {
+    const grafico = aba
+      .newChart()
+      .setChartType(Charts.ChartType.COLUMN)
+      .addRange(aba.getRange('A8:B11'))
+      .setPosition(3, 13, 0, 0)
+      .setOption('title', 'Clientes Marcados por Classe')
+      .setOption('legend', { position: 'none' })
+      .setOption('colors', ['#1d4ed8'])
+      .setOption('width', 440)
+      .setOption('height', 280)
+      .build();
+    aba.insertChart(grafico);
+  } catch (err) {
+    // Não impede a criação do painel caso o gráfico falhe
+  }
+
+  return aba;
 }
 
 function exportarAgendamentosCSV() {
