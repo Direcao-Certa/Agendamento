@@ -28,7 +28,7 @@ window.SITE_CONFIG = {
 
   // Número do WhatsApp da empresa para o botão "Não posso neste dia"
   // Formato: 55 + DDD + número (apenas dígitos, sem espaços, traços ou parênteses)
-  WHATSAPP_NUMERO: '5511999999999',
+  WHATSAPP_NUMERO: '5527996958822',
 
   // Mensagem pronta enviada no WhatsApp ({DIA} será trocado automaticamente pela data)
   MENSAGEM_WHATSAPP_OUTRO_DIA: 'Olá! Não consigo comparecer no dia {DIA}. Podemos combinar outra data?',

@@ -23,6 +23,9 @@ const CONFIG = {
   // Nome da aba criada automaticamente para o painel de visualizações
   SHEET_PAINEL: 'Painel',
 
+  // Nome da aba criada automaticamente para mensagens diferentes por dia da semana
+  SHEET_MENSAGENS_SEMANA: 'MensagensSemana',
+
   // Fuso horário usado para datas e horários de registro
   TIMEZONE: 'America/Sao_Paulo',
 
@@ -230,7 +233,8 @@ function doPost(e) {
       whatsappDigitos,
       nome,
       dataBR,
-      infoHorario
+      infoHorario,
+      dataFinalISO
     );
 
     const novaLinha = [
@@ -283,9 +287,11 @@ function testarPermissoes() {
   const aba = obterOuCriarAba();
   aplicarFormatacaoCondicionalDataAgendada(aba);
   const abaConfig = obterOuCriarAbaConfigDia();
+  const abaMsgs = obterOuCriarAbaMensagensSemana();
   const abaPainel = criarOuAtualizarAbaPainel();
   Logger.log('Planilha OK: ' + aba.getName());
   Logger.log('ConfigDia OK: ' + abaConfig.getName());
+  Logger.log('MensagensSemana OK: ' + abaMsgs.getName());
   Logger.log('Painel OK: ' + abaPainel.getName());
 }
 
@@ -322,21 +328,112 @@ function resolverStatusProcesso(processoPayload, respostaInicial) {
   return '';
 }
 
-function gerarLinkWhatsAppCliente(digitos, nome, dataBR, infoHorario) {
+function obterOuCriarAbaMensagensSemana() {
+  const planilha = SpreadsheetApp.getActiveSpreadsheet();
+  let aba = planilha.getSheetByName(CONFIG.SHEET_MENSAGENS_SEMANA);
+  if (!aba) {
+    aba = planilha.insertSheet(CONFIG.SHEET_MENSAGENS_SEMANA);
+    aba.getRange(1, 1, 1, 3)
+      .setValues([[
+        'Dia da Semana',
+        'Mensagem no site (Dia.html)',
+        'Mensagem WhatsApp Web ({NOME}, {DATA}, {DIA_SEMANA}, {EMPRESA}, {HORARIO})'
+      ]])
+      .setFontWeight('bold')
+      .setBackground('#e0e7ff');
+
+    const padraoWA =
+      'Olá, {NOME}! Seu agendamento na {EMPRESA} foi confirmado para {DIA_SEMANA}, dia {DATA}. {HORARIO}. Qualquer dúvida, estamos à disposição!';
+
+    const linhas = NOMES_DIAS_SEMANA.map(function (nomeDia) {
+      return [nomeDia, '', padraoWA];
+    });
+    aba.getRange(2, 1, linhas.length, 3).setValues(linhas);
+    aba.setFrozenRows(1);
+    aba.setColumnWidth(1, 150);
+    aba.setColumnWidth(2, 280);
+    aba.setColumnWidth(3, 460);
+  }
+  return aba;
+}
+
+function lerMensagensPorDiaSemana() {
+  const mapa = {};
+  try {
+    const planilha = SpreadsheetApp.getActiveSpreadsheet();
+    const aba = planilha.getSheetByName(CONFIG.SHEET_MENSAGENS_SEMANA);
+    if (!aba || aba.getLastRow() < 2) {
+      return mapa;
+    }
+
+    const dados = aba.getRange(2, 1, Math.min(7, aba.getLastRow() - 1), 3).getValues();
+    for (let i = 0; i < dados.length; i++) {
+      const nomeDia = String(dados[i][0] || '').trim().toLowerCase();
+      const idx = NOMES_DIAS_SEMANA.findIndex(function (n) {
+        return n.toLowerCase() === nomeDia;
+      });
+      if (idx === -1) continue;
+
+      mapa[idx] = {
+        mensagemSite: limparTexto(dados[i][1], 160),
+        mensagemWhatsApp: String(dados[i][2] || '').trim()
+      };
+    }
+  } catch (err) {
+    // Se a aba não existir ou falhar, usa as mensagens padrão
+  }
+  return mapa;
+}
+
+function formatarModeloWhatsApp(modelo, dados) {
+  return String(modelo || '')
+    .replace(/\{NOME\}/g, dados.nome || '')
+    .replace(/\{DATA\}/g, dados.dataBR || '')
+    .replace(/\{DIA_SEMANA\}/g, dados.diaSemana || '')
+    .replace(/\{EMPRESA\}/g, dados.empresa || '')
+    .replace(/\{HORARIO\}/g, dados.infoHorario || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function gerarLinkWhatsAppCliente(digitos, nome, dataBR, infoHorario, dataISO) {
   if (!digitos || (digitos.length !== 10 && digitos.length !== 11)) {
     return '';
   }
   const numeroCompleto = digitos.indexOf('55') === 0 ? digitos : '55' + digitos;
   const empresa = CONFIG.NOME_EMPRESA || 'nossa clínica';
-  const partes = [
-    'Olá, ' + nome + '!',
-    'Seu agendamento na ' + empresa + ' foi confirmado para o dia ' + dataBR + '.'
-  ];
-  if (infoHorario) {
-    partes.push(infoHorario + '.');
+  const diaSemana = dataISO ? NOMES_DIAS_SEMANA[obterDiaSemana(dataISO)] || '' : '';
+
+  let modeloPersonalizado = '';
+  if (dataISO) {
+    const msgs = lerMensagensPorDiaSemana();
+    const idxDia = obterDiaSemana(dataISO);
+    if (msgs[idxDia] && msgs[idxDia].mensagemWhatsApp) {
+      modeloPersonalizado = msgs[idxDia].mensagemWhatsApp;
+    }
   }
-  partes.push('Qualquer dúvida, estamos à disposição por aqui!');
-  const mensagem = partes.join(' ');
+
+  let mensagem = '';
+  if (modeloPersonalizado) {
+    mensagem = formatarModeloWhatsApp(modeloPersonalizado, {
+      nome: nome,
+      dataBR: dataBR,
+      diaSemana: diaSemana,
+      empresa: empresa,
+      infoHorario: infoHorario
+    });
+  } else {
+    const partes = [
+      'Olá, ' + nome + '!',
+      'Seu agendamento na ' + empresa + ' foi confirmado para o dia ' + dataBR + '.'
+    ];
+    if (infoHorario) {
+      partes.push(infoHorario + '.');
+    }
+    partes.push('Qualquer dúvida, estamos à disposição por aqui!');
+    mensagem = partes.join(' ');
+  }
+
   const msgCodificada = encodeURIComponent(mensagem);
 
   if (CONFIG.USAR_WHATSAPP_WEB_NA_PLANILHA) {
@@ -496,6 +593,7 @@ function lerConfigDiaCompleta() {
   const diasTabela = [];
   const filaProximos = [];
   const atualizacaoAutomatica = interpretarSimNao(valores[0][8]);
+  const msgsSemana = lerMensagensPorDiaSemana();
 
   // Defaults herdados da linha 2 (ou da última linha preenchida em A:G)
   let defaults = {
@@ -529,6 +627,12 @@ function lerConfigDiaCompleta() {
     }
 
     if (dataInfo.dataISO) {
+      const idxDiaTabela = obterDiaSemana(dataInfo.dataISO);
+      const msgSemanaTabela =
+        msgsSemana[idxDiaTabela] && msgsSemana[idxDiaTabela].mensagemSite
+          ? msgsSemana[idxDiaTabela].mensagemSite
+          : '';
+
       diasTabela.push({
         origem: 'tabela',
         linhaPlanilha: i + 2,
@@ -536,8 +640,8 @@ function lerConfigDiaCompleta() {
         status: status,
         dataISO: dataInfo.dataISO,
         dataFormatada: dataInfo.dataFormatada,
-        diaSemana: NOMES_DIAS_SEMANA[obterDiaSemana(dataInfo.dataISO)] || '',
-        mensagemPrincipal: msgP || defaults.mensagemPrincipal,
+        diaSemana: NOMES_DIAS_SEMANA[idxDiaTabela] || '',
+        mensagemPrincipal: msgSemanaTabela || msgP || defaults.mensagemPrincipal,
         mensagemExtra: msgE || defaults.mensagemExtra,
         whatsappNumero: wa || defaults.whatsappNumero,
         limites: {
@@ -550,14 +654,20 @@ function lerConfigDiaCompleta() {
     // Coluna J (índice 9): fila simples de próximos dias
     const dataFila = interpretarDataPlanilha(r[9]);
     if (dataFila.dataISO) {
+      const idxDiaFila = obterDiaSemana(dataFila.dataISO);
+      const msgSemanaFila =
+        msgsSemana[idxDiaFila] && msgsSemana[idxDiaFila].mensagemSite
+          ? msgsSemana[idxDiaFila].mensagemSite
+          : '';
+
       filaProximos.push({
         origem: 'fila',
         ativo: true,
         status: 'parcial',
         dataISO: dataFila.dataISO,
         dataFormatada: dataFila.dataFormatada,
-        diaSemana: NOMES_DIAS_SEMANA[obterDiaSemana(dataFila.dataISO)] || '',
-        mensagemPrincipal: defaults.mensagemPrincipal,
+        diaSemana: NOMES_DIAS_SEMANA[idxDiaFila] || '',
+        mensagemPrincipal: msgSemanaFila || defaults.mensagemPrincipal,
         mensagemExtra: defaults.mensagemExtra,
         whatsappNumero: defaults.whatsappNumero,
         limites: {
@@ -1182,6 +1292,7 @@ function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('Direção Certa')
     .addItem('Criar / Atualizar Painel de Visualizações', 'atualizarAbaPainelMenu')
+    .addItem('Criar aba MensagensSemana', 'criarAbaMensagensSemanaMenu')
     .addItem('Atualizar layout e cores da planilha', 'atualizarLayoutECoresPlanilha')
     .addSeparator()
     .addItem('Exportar Agendamentos (CSV)', 'exportarAgendamentosCSV')
@@ -1190,6 +1301,15 @@ function onOpen() {
     .addItem('Importar Agendamentos (CSV)', 'abrirModalImportarAgendamentos')
     .addItem('Importar ConfigDia (CSV)', 'abrirModalImportarConfigDia')
     .addToUi();
+}
+
+function criarAbaMensagensSemanaMenu() {
+  obterOuCriarAbaMensagensSemana();
+  SpreadsheetApp.getUi().alert(
+    'Aba "' +
+      CONFIG.SHEET_MENSAGENS_SEMANA +
+      '" pronta!\n\nEdite as colunas B (mensagem no site) e C (mensagem no WhatsApp Web) para cada dia da semana.'
+  );
 }
 
 function atualizarAbaPainelMenu() {
@@ -1206,6 +1326,7 @@ function atualizarLayoutECoresPlanilha() {
   migrarColunasAgendamentos(abaAgendamentos);
   aplicarFormatacaoCondicionalDataAgendada(abaAgendamentos);
   obterOuCriarAbaConfigDia();
+  obterOuCriarAbaMensagensSemana();
   criarOuAtualizarAbaPainel();
   SpreadsheetApp.getUi().alert(
     'Pronto!\n\n' +
