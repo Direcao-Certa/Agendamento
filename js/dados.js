@@ -27,11 +27,55 @@
   const inputWhatsapp = document.getElementById('whatsapp');
   const inputMunicipio = document.getElementById('municipioNascimento');
   const inputEndereco = document.getElementById('enderecoCnh');
+  const blocoToxicologico = document.getElementById('bloco-toxicologico');
+  const radioToxicoSim = document.getElementById('toxicologico-sim');
+  const radioToxicoNao = document.getElementById('toxicologico-nao');
+  const avisoToxicologico = document.getElementById('aviso-toxicologico');
   const radioSim = document.getElementById('primeira-vez-sim');
   const radioNao = document.getElementById('primeira-vez-nao');
   const btnEnviar = document.getElementById('btn-enviar-dados') || form.querySelector('button[type="submit"]');
   const resumoDiaBox = document.getElementById('resumo-dia-escolhido');
   const textoDiaEl = document.getElementById('texto-dia-escolhido');
+
+  let categoriaInicial = '';
+  let trilhaInicial = '';
+  try {
+    categoriaInicial = (sessionStorage.getItem(CHAVE_CATEGORIA) || '').trim().toLowerCase();
+    trilhaInicial = (sessionStorage.getItem(CHAVE_RESPOSTA_INICIAL) || '').trim().toLowerCase();
+  } catch (err) {
+    categoriaInicial = '';
+    trilhaInicial = '';
+  }
+
+  const ehProfissional =
+    categoriaInicial === 'profissional' ||
+    (!categoriaInicial && trilhaInicial.indexOf('profissional') !== -1);
+
+  function atualizarEstadoToxicologico() {
+    if (!ehProfissional || !blocoToxicologico) return;
+    const marcouNao = Boolean(radioToxicoNao && radioToxicoNao.checked);
+    const marcouSim = Boolean(radioToxicoSim && radioToxicoSim.checked);
+
+    if (avisoToxicologico) {
+      avisoToxicologico.hidden = !marcouNao;
+    }
+    if (btnEnviar) {
+      btnEnviar.disabled = marcouNao;
+    }
+    if (marcouSim) {
+      limparErro();
+    }
+  }
+
+  if (ehProfissional && blocoToxicologico) {
+    blocoToxicologico.hidden = false;
+    if (radioToxicoSim) {
+      radioToxicoSim.addEventListener('change', atualizarEstadoToxicologico);
+    }
+    if (radioToxicoNao) {
+      radioToxicoNao.addEventListener('change', atualizarEstadoToxicologico);
+    }
+  }
 
   let diaEscolhido = null;
   try {
@@ -176,6 +220,11 @@
       if (inputEndereco && typeof dados.enderecoCnh === 'string') {
         inputEndereco.value = dados.enderecoCnh;
       }
+      if (ehProfissional) {
+        if (radioToxicoSim && dados.toxicologico === 'Sim') radioToxicoSim.checked = true;
+        if (radioToxicoNao && dados.toxicologico === 'Não') radioToxicoNao.checked = true;
+        atualizarEstadoToxicologico();
+      }
     } catch (err) {
       // Ignora erro de leitura
     }
@@ -255,6 +304,29 @@
       return;
     }
 
+    let toxicologico = '';
+    if (ehProfissional && blocoToxicologico) {
+      const opcaoToxico = form.querySelector('input[name="toxicologico"]:checked');
+      toxicologico = opcaoToxico ? opcaoToxico.value : '';
+
+      if (toxicologico !== 'Sim' && toxicologico !== 'Não') {
+        mostrarErro(
+          'Informe se você realizou o exame toxicológico nos últimos 90 dias.',
+          radioToxicoSim
+        );
+        return;
+      }
+
+      if (toxicologico === 'Não') {
+        atualizarEstadoToxicologico();
+        mostrarErro(
+          'Impossível realizar o agendamento antes de ter feito o exame toxicológico nos últimos 90 dias.',
+          radioToxicoNao
+        );
+        return;
+      }
+    }
+
     let respostaInicial = '';
     let categoria = '';
     try {
@@ -314,6 +386,7 @@
       modoDiaUnico: true,
       processo: processoStatus,
       categoria: categoria,
+      toxicologico: toxicologico,
       respostaInicial: respostaInicial,
       nome: nome,
       cpf: cpfFormatado,
@@ -360,8 +433,11 @@
       mostrarErro('Erro de conexão ao enviar seus dados. Tente novamente em instantes.', null);
     } finally {
       if (btnEnviar) {
-        btnEnviar.disabled = false;
         btnEnviar.textContent = textoOriginal;
+        atualizarEstadoToxicologico();
+        if (!ehProfissional || !(radioToxicoNao && radioToxicoNao.checked)) {
+          btnEnviar.disabled = false;
+        }
       }
     }
   });

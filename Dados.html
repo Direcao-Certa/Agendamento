@@ -124,6 +124,35 @@
           >
         </div>
 
+        <fieldset id="bloco-toxicologico" class="campo-grupo" hidden>
+          <legend class="campo-label">
+            Você realizou o exame toxicológico nos últimos 90 dias?
+            <span class="obrigatorio" aria-hidden="true">*</span>
+          </legend>
+          <div class="opcoes-radio">
+            <label class="opcao-radio" for="toxicologico-sim">
+              <input type="radio" id="toxicologico-sim" name="toxicologico" value="Sim">
+              <span>Sim, fiz nos últimos 90 dias</span>
+            </label>
+            <label class="opcao-radio" for="toxicologico-nao">
+              <input type="radio" id="toxicologico-nao" name="toxicologico" value="Não">
+              <span>Não fiz</span>
+            </label>
+          </div>
+          <div
+            id="aviso-toxicologico"
+            class="aviso aviso-erro"
+            role="alert"
+            aria-live="assertive"
+            style="margin-top: 0.75rem; margin-bottom: 0;"
+            hidden
+          >
+            <p>
+              <strong>Impossível realizar o agendamento:</strong> para renovação profissional, é obrigatório ter realizado o exame toxicológico nos últimos 90 dias antes de agendar.
+            </p>
+          </div>
+        </fieldset>
+
         <p class="nota-privacidade">
           Suas informações serão enviadas de forma privada para a empresa.
         </p>
