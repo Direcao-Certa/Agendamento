@@ -29,9 +29,11 @@ const CONFIG = {
   // Fuso horário usado para datas e horários de registro
   TIMEZONE: 'America/Sao_Paulo',
 
-  // Se true, o link na planilha abre direto o WhatsApp Web no computador da empresa.
-  // Se false, usa o link curto wa.me (melhor para celular).
-  USAR_WHATSAPP_WEB_NA_PLANILHA: true,
+  // Formato do link na coluna "Confirmar no WhatsApp (1 clique)" da planilha:
+  //   'app'  -> https://api.whatsapp.com/send?... (recomendado: clicável no Sheets e abre o WhatsApp Desktop / app)
+  //   'wame' -> https://wa.me/... (link curto, também abre o app)
+  //   'web'  -> https://web.whatsapp.com/send?... (força abrir no navegador)
+  MODO_LINK_WHATSAPP_PLANILHA: 'app',
 
   // Se true, impede que o mesmo CPF agende duas vezes na mesma data.
   BLOQUEAR_CPF_DUPLICADO_NO_MESMO_DIA: false,
@@ -435,11 +437,15 @@ function gerarLinkWhatsAppCliente(digitos, nome, dataBR, infoHorario, dataISO) {
   }
 
   const msgCodificada = encodeURIComponent(mensagem);
+  const modo = String(CONFIG.MODO_LINK_WHATSAPP_PLANILHA || 'app').toLowerCase();
 
-  if (CONFIG.USAR_WHATSAPP_WEB_NA_PLANILHA) {
+  if (modo === 'web') {
     return 'https://web.whatsapp.com/send?phone=' + numeroCompleto + '&text=' + msgCodificada;
   }
-  return 'https://wa.me/' + numeroCompleto + '?text=' + msgCodificada;
+  if (modo === 'wame') {
+    return 'https://wa.me/' + numeroCompleto + '?text=' + msgCodificada;
+  }
+  return 'https://api.whatsapp.com/send?phone=' + numeroCompleto + '&text=' + msgCodificada;
 }
 
 /* ==========================================================================
