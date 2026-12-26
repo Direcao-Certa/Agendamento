@@ -8,17 +8,17 @@ window.SITE_CONFIG = {
   // Cole aqui a URL pública gerada ao implantar o Google Apps Script como App da Web
   // (exemplo: "https://script.google.com/macros/s/SEU_ID/exec").
   // Enquanto estiver vazio "", a página de agendamento funciona em MODO DEMONSTRAÇÃO.
-  APPS_SCRIPT_URL: '',
+  APPS_SCRIPT_URL: 'https://script.google.com/macros/s/AKfycbwWTpciMkW_dTl1Zdytr0SkDojP_CE5ewv4L3G72jNb26m8x63OEItBcDTJKXL_o1bG/exec',
 
   // Dias da semana com atendimento: 0 = domingo, 1 = segunda ... 6 = sábado
   DIAS_ATENDIMENTO: [1, 2, 3, 4, 5],
 
   // Horário de atendimento (formato 24h)
-  HORA_INICIO: 9,
+  HORA_INICIO: 13,
   HORA_FIM: 18,
 
   // Pausa de almoço (use null se não houver intervalo)
-  INTERVALO_ALMOCO: { inicio: 12, fim: 13 },
+  INTERVALO_ALMOCO: null,
 
   // Duração de cada agendamento, em minutos
   DURACAO_MINUTOS: 30,
@@ -28,7 +28,7 @@ window.SITE_CONFIG = {
 
   // Número do WhatsApp da empresa para o botão "Não posso neste dia"
   // Formato: 55 + DDD + número (apenas dígitos, sem espaços, traços ou parênteses)
-  WHATSAPP_NUMERO: '5511999999999',
+  WHATSAPP_NUMERO: '5527996958822',
 
   // Mensagem pronta enviada no WhatsApp ({DIA} será trocado automaticamente pela data)
   MENSAGEM_WHATSAPP_OUTRO_DIA: 'Olá! Não consigo comparecer no dia {DIA}. Podemos combinar outra data?',
